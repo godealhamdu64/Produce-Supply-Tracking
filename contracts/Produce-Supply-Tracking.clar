@@ -3,6 +3,14 @@
 (define-constant err-not-found (err u101))
 (define-constant err-invalid-status (err u102))
 (define-constant err-invalid-input (err u103))
+(define-constant err-batch-expired (err u104))
+
+(define-constant default-shelf-life u1440)
+
+(define-map ProductShelfLife
+    (string-ascii 64)
+    uint
+)
 
 (define-data-var next-batch-id uint u1)
 
@@ -19,6 +27,8 @@
         humidity: int,
         last-updated: uint,
         certifications: (list 10 (string-ascii 32)),
+        expiration-date: uint,
+        is-expired: bool,
     }
 )
 
@@ -72,6 +82,10 @@
     (let (
             (batch-id (var-get next-batch-id))
             (current-height stacks-block-height)
+            (shelf-life (default-to default-shelf-life
+                (map-get? ProductShelfLife product-name)
+            ))
+            (expiration-date (+ current-height shelf-life))
         )
         (asserts! (is-some (map-get? FarmerProfiles tx-sender)) err-not-found)
         (asserts! (> quantity u0) err-invalid-input)
@@ -86,6 +100,8 @@
             humidity: humidity,
             last-updated: current-height,
             certifications: certifications,
+            expiration-date: expiration-date,
+            is-expired: false,
         })
         (var-set next-batch-id (+ batch-id u1))
         (ok batch-id)
@@ -171,6 +187,54 @@
             profile (ok (map-set FarmerProfiles farmer (merge profile { active: active })))
             err-not-found
         )
+    )
+)
+
+(define-public (set-product-shelf-life
+        (product-name (string-ascii 64))
+        (shelf-life-blocks uint)
+    )
+    (begin
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (asserts! (> shelf-life-blocks u0) err-invalid-input)
+        (ok (map-set ProductShelfLife product-name shelf-life-blocks))
+    )
+)
+
+(define-read-only (check-batch-freshness (batch-id uint))
+    (match (map-get? ProduceBatches batch-id)
+        batch (ok {
+            batch-id: batch-id,
+            is-fresh: (and
+                (not (get is-expired batch))
+                (< stacks-block-height (get expiration-date batch))
+            ),
+            expiration-date: (get expiration-date batch),
+            blocks-until-expiry: (if (< stacks-block-height (get expiration-date batch))
+                (- (get expiration-date batch) stacks-block-height)
+                u0
+            ),
+        })
+        err-not-found
+    )
+)
+
+(define-public (mark-batch-expired (batch-id uint))
+    (let (
+            (batch (unwrap! (map-get? ProduceBatches batch-id) err-not-found))
+            (current-height stacks-block-height)
+        )
+        (asserts! (>= current-height (get expiration-date batch))
+            err-invalid-input
+        )
+        (map-set ProduceBatches batch-id
+            (merge batch {
+                is-expired: true,
+                status: "expired",
+                last-updated: current-height,
+            })
+        )
+        (ok true)
     )
 )
 
