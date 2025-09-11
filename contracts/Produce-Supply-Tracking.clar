@@ -6,10 +6,42 @@
 (define-constant err-batch-expired (err u104))
 
 (define-constant default-shelf-life u1440)
+(define-constant max-quality-score u1000)
+(define-constant min-quality-score u0)
+(define-constant optimal-temp-low 2)
+(define-constant optimal-temp-high 8)
+(define-constant optimal-humidity-low 85)
+(define-constant optimal-humidity-high 95)
+(define-constant temp-penalty-factor u10)
+(define-constant humidity-penalty-factor u5)
+(define-constant age-penalty-factor u2)
 
 (define-map ProductShelfLife
     (string-ascii 64)
     uint
+)
+
+(define-map BatchQualityScore
+    uint
+    {
+        current-score: uint,
+        initial-score: uint,
+        last-calculated: uint,
+        temperature-violations: uint,
+        humidity-violations: uint,
+        quality-grade: (string-ascii 10),
+    }
+)
+
+(define-map ProductOptimalConditions
+    (string-ascii 64)
+    {
+        temp-min: int,
+        temp-max: int,
+        humidity-min: int,
+        humidity-max: int,
+        base-score: uint,
+    }
 )
 
 (define-data-var next-batch-id uint u1)
@@ -104,6 +136,9 @@
             is-expired: false,
         })
         (var-set next-batch-id (+ batch-id u1))
+        (unwrap! (initialize-batch-quality batch-id product-name)
+            err-invalid-input
+        )
         (ok batch-id)
     )
 )
@@ -132,6 +167,9 @@
                 temperature: temperature,
                 last-updated: current-height,
             })
+        )
+        (unwrap! (update-quality-score batch-id temperature (get humidity batch))
+            err-invalid-input
         )
         (ok true)
     )
@@ -246,6 +284,242 @@
             harvest-date: (get harvest-date batch),
             certifications: (get certifications batch),
         })
+        err-not-found
+    )
+)
+
+(define-private (initialize-batch-quality
+        (batch-id uint)
+        (product-name (string-ascii 64))
+    )
+    (let (
+            (optimal-conditions (default-to {
+                temp-min: optimal-temp-low,
+                temp-max: optimal-temp-high,
+                humidity-min: optimal-humidity-low,
+                humidity-max: optimal-humidity-high,
+                base-score: max-quality-score,
+            }
+                (map-get? ProductOptimalConditions product-name)
+            ))
+            (initial-score (get base-score optimal-conditions))
+        )
+        (map-set BatchQualityScore batch-id {
+            current-score: initial-score,
+            initial-score: initial-score,
+            last-calculated: stacks-block-height,
+            temperature-violations: u0,
+            humidity-violations: u0,
+            quality-grade: "premium",
+        })
+        (ok true)
+    )
+)
+
+(define-private (calculate-temperature-penalty
+        (current-temp int)
+        (optimal-min int)
+        (optimal-max int)
+    )
+    (let ((temp-deviation (if (< current-temp optimal-min)
+            (- optimal-min current-temp)
+            (if (> current-temp optimal-max)
+                (- current-temp optimal-max)
+                0
+            )
+        )))
+        (* (to-uint temp-deviation) temp-penalty-factor)
+    )
+)
+
+(define-private (calculate-humidity-penalty
+        (current-humidity int)
+        (optimal-min int)
+        (optimal-max int)
+    )
+    (let ((humidity-deviation (if (< current-humidity optimal-min)
+            (- optimal-min current-humidity)
+            (if (> current-humidity optimal-max)
+                (- current-humidity optimal-max)
+                0
+            )
+        )))
+        (* (to-uint humidity-deviation) humidity-penalty-factor)
+    )
+)
+
+(define-private (calculate-age-penalty
+        (harvest-date uint)
+        (current-height uint)
+    )
+    (* (- current-height harvest-date) age-penalty-factor)
+)
+
+(define-private (determine-quality-grade (score uint))
+    (if (>= score u800)
+        "premium"
+        (if (>= score u600)
+            "good"
+            (if (>= score u400)
+                "fair"
+                "poor"
+            )
+        )
+    )
+)
+
+(define-private (update-quality-score
+        (batch-id uint)
+        (current-temp int)
+        (current-humidity int)
+    )
+    (let (
+            (batch (unwrap! (map-get? ProduceBatches batch-id) err-not-found))
+            (quality-data (unwrap! (map-get? BatchQualityScore batch-id) err-not-found))
+            (product-name (get product-name batch))
+            (optimal-conditions (default-to {
+                temp-min: optimal-temp-low,
+                temp-max: optimal-temp-high,
+                humidity-min: optimal-humidity-low,
+                humidity-max: optimal-humidity-high,
+                base-score: max-quality-score,
+            }
+                (map-get? ProductOptimalConditions product-name)
+            ))
+            (temp-penalty (calculate-temperature-penalty current-temp
+                (get temp-min optimal-conditions)
+                (get temp-max optimal-conditions)
+            ))
+            (humidity-penalty (calculate-humidity-penalty current-humidity
+                (get humidity-min optimal-conditions)
+                (get humidity-max optimal-conditions)
+            ))
+            (age-penalty (calculate-age-penalty (get harvest-date batch) stacks-block-height))
+            (total-penalty (+ temp-penalty (+ humidity-penalty age-penalty)))
+            (new-score (if (>= (get current-score quality-data) total-penalty)
+                (- (get current-score quality-data) total-penalty)
+                min-quality-score
+            ))
+            (temp-violations (if (> temp-penalty u0)
+                (+ (get temperature-violations quality-data) u1)
+                (get temperature-violations quality-data)
+            ))
+            (humidity-violations (if (> humidity-penalty u0)
+                (+ (get humidity-violations quality-data) u1)
+                (get humidity-violations quality-data)
+            ))
+            (quality-grade (determine-quality-grade new-score))
+        )
+        (map-set BatchQualityScore batch-id {
+            current-score: new-score,
+            initial-score: (get initial-score quality-data),
+            last-calculated: stacks-block-height,
+            temperature-violations: temp-violations,
+            humidity-violations: humidity-violations,
+            quality-grade: quality-grade,
+        })
+        (ok true)
+    )
+)
+
+(define-public (set-product-optimal-conditions
+        (product-name (string-ascii 64))
+        (temp-min int)
+        (temp-max int)
+        (humidity-min int)
+        (humidity-max int)
+        (base-score uint)
+    )
+    (begin
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (asserts! (< temp-min temp-max) err-invalid-input)
+        (asserts! (< humidity-min humidity-max) err-invalid-input)
+        (asserts! (<= base-score max-quality-score) err-invalid-input)
+        (ok (map-set ProductOptimalConditions product-name {
+            temp-min: temp-min,
+            temp-max: temp-max,
+            humidity-min: humidity-min,
+            humidity-max: humidity-max,
+            base-score: base-score,
+        }))
+    )
+)
+
+(define-public (recalculate-batch-quality (batch-id uint))
+    (let ((batch (unwrap! (map-get? ProduceBatches batch-id) err-not-found)))
+        (asserts!
+            (or
+                (is-eq tx-sender (get farmer batch))
+                (is-eq tx-sender contract-owner)
+            )
+            err-owner-only
+        )
+        (update-quality-score batch-id (get temperature batch)
+            (get humidity batch)
+        )
+    )
+)
+
+(define-read-only (get-batch-quality (batch-id uint))
+    (map-get? BatchQualityScore batch-id)
+)
+
+(define-read-only (get-batch-quality-summary (batch-id uint))
+    (match (map-get? BatchQualityScore batch-id)
+        quality-data (ok {
+            batch-id: batch-id,
+            current-score: (get current-score quality-data),
+            quality-grade: (get quality-grade quality-data),
+            score-percentage: (/ (* (get current-score quality-data) u100) max-quality-score),
+            degradation-percentage: (if (> (get initial-score quality-data) u0)
+                (/
+                    (*
+                        (- (get initial-score quality-data)
+                            (get current-score quality-data)
+                        )
+                        u100
+                    )
+                    (get initial-score quality-data)
+                )
+                u0
+            ),
+            total-violations: (+ (get temperature-violations quality-data)
+                (get humidity-violations quality-data)
+            ),
+        })
+        err-not-found
+    )
+)
+
+(define-read-only (get-product-optimal-conditions (product-name (string-ascii 64)))
+    (map-get? ProductOptimalConditions product-name)
+)
+
+(define-read-only (get-quality-insights (batch-id uint))
+    (match (map-get? BatchQualityScore batch-id)
+        quality-data (match (map-get? ProduceBatches batch-id)
+            batch (ok {
+                batch-id: batch-id,
+                current-quality: (get quality-grade quality-data),
+                score: (get current-score quality-data),
+                freshness-remaining: (if (< stacks-block-height (get expiration-date batch))
+                    (- (get expiration-date batch) stacks-block-height)
+                    u0
+                ),
+                condition-violations: {
+                    temperature: (get temperature-violations quality-data),
+                    humidity: (get humidity-violations quality-data),
+                },
+                recommended-action: (if (< (get current-score quality-data) u400)
+                    "urgent-sale"
+                    (if (< (get current-score quality-data) u600)
+                        "priority-sale"
+                        "normal-handling"
+                    )
+                ),
+            })
+            err-not-found
+        )
         err-not-found
     )
 )
