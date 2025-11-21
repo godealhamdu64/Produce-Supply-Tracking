@@ -523,3 +523,37 @@
         err-not-found
     )
 )
+
+(define-read-only (get-batch-dashboard (batch-id uint))
+    (match (map-get? ProduceBatches batch-id)
+        batch (let (
+                (expiration-date (get expiration-date batch))
+                (is-fresh (and
+                    (not (get is-expired batch))
+                    (< stacks-block-height expiration-date)
+                ))
+                (blocks-until-expiry (if (< stacks-block-height expiration-date)
+                    (- expiration-date stacks-block-height)
+                    u0
+                ))
+                (quality (map-get? BatchQualityScore batch-id))
+                (transport (map-get? TransportHistory batch-id))
+            )
+            (ok {
+                batch-id: batch-id,
+                product-name: (get product-name batch),
+                quantity: (get quantity batch),
+                status: (get status batch),
+                current-location: (get current-location batch),
+                farmer: (get farmer batch),
+                expiration-date: expiration-date,
+                is-expired: (get is-expired batch),
+                is-fresh: is-fresh,
+                blocks-until-expiry: blocks-until-expiry,
+                quality: quality,
+                transport-history: transport,
+            })
+        )
+        err-not-found
+    )
+)
