@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { types } from "@stacks/transactions";
 
 const accounts = simnet.getAccounts();
 const deployer = accounts.get("deployer")!;
-const alice = accounts.get("wallet_1")!;
-const bob = accounts.get("wallet_2")!;
 
 describe("Supplier Verification and Rating System", () => {
   it("ensures simnet is initialized", () => {
@@ -11,14 +10,13 @@ describe("Supplier Verification and Rating System", () => {
   });
 
   it("should verify contract functions exist", () => {
-    // Just verify the functions can be called without errors
+    const principalArg = types.principal(deployer.address);
     const { result: initResult } = simnet.callReadOnlyFn(
       "supplier-verification",
       "is-admin",
-      [simnet.getAccounts().get("deployer")!],
-      simnet.getAccounts().get("deployer")!
+      [principalArg],
+      deployer.address
     );
-    // Should not throw an error - just checking the function exists
     expect(initResult).toBeDefined();
   });
 });
