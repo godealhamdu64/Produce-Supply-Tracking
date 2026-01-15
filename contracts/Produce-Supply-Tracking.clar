@@ -88,6 +88,18 @@
     )
 )
 
+(define-map BatchOwnershipHistory
+    uint
+    (list
+        50
+        {
+            timestamp: uint,
+            from-owner: principal,
+            to-owner: principal,
+        }
+    )
+)
+
 (define-public (register-farmer
         (name (string-ascii 64))
         (location (string-ascii 100))
@@ -213,6 +225,51 @@
 
 (define-read-only (get-transport-history (batch-id uint))
     (map-get? TransportHistory batch-id)
+)
+
+(define-public (transfer-batch-owner
+        (batch-id uint)
+        (new-owner principal)
+    )
+    (let (
+            (batch (unwrap! (map-get? ProduceBatches batch-id) err-not-found))
+            (current-height stacks-block-height)
+            (current-history (default-to (list) (map-get? BatchOwnershipHistory batch-id)))
+        )
+        (asserts!
+            (or
+                (is-eq tx-sender (get farmer batch))
+                (is-eq tx-sender contract-owner)
+            )
+            err-owner-only
+        )
+        (asserts! (not (get is-expired batch)) err-batch-expired)
+        (asserts! (not (is-eq new-owner (get farmer batch))) err-invalid-input)
+        (map-set ProduceBatches batch-id
+            (merge batch {
+                farmer: new-owner,
+                status: "transferred",
+                last-updated: current-height,
+            })
+        )
+        (map-set BatchOwnershipHistory batch-id
+            (unwrap!
+                (as-max-len?
+                    (append current-history {
+                        timestamp: current-height,
+                        from-owner: (get farmer batch),
+                        to-owner: new-owner,
+                    })
+                    u50
+                )
+                err-invalid-input
+            ))
+        (ok true)
+    )
+)
+
+(define-read-only (get-batch-ownership-history (batch-id uint))
+    (map-get? BatchOwnershipHistory batch-id)
 )
 
 (define-public (update-farmer-status

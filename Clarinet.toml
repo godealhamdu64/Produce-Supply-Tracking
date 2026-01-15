@@ -8,7 +8,7 @@ requirements = []
 [contracts.Produce-Supply-Tracking]
 path = 'contracts/Produce-Supply-Tracking.clar'
 clarity_version = 3
-epoch = 3.1
+epoch = 3.0
 [repl.analysis]
 passes = ['check_checker']
 
@@ -24,4 +24,4 @@ api_url = 'https://api.hiro.so'
 [contracts.supplier-verification]
 path = "contracts/supplier-verification.clar"
 clarity_version = 3
-epoch = "3.1"
+epoch = "3.0"
